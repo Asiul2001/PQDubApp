@@ -1,6 +1,11 @@
 # Project Versions
 
-## Unreleased - 1.9.0
+## 1.10.0 - 2026-11-05
+
+- Show existing teams a dismissible German UPDATE! dialog explaining answer cooldowns.
+- Remember acknowledgement per team across devices and future quiz events.
+
+## 1.9.0 - 2026-11-05
 
 - Add per-team, per-question answer cooldowns: 2, 4 and 6 minutes in rounds 1, 2 and 3.
 - Show a flag, countdown and unlock time; disable the affected answer controls.

@@ -151,3 +151,36 @@ ruleTest("transactions: simultaneous correct submissions award points only once"
   assert.equal(stored.data().totalPoints, 1);
   assert.equal(stored.data().answers.q1.cooldownSeconds, 0);
 });
+
+ruleTest("update notice: acknowledgement is shared by devices, isolated per team and survives event sessions", async () => {
+  const path = "teams/team-a/updates/answer-cooldowns-2026-11-05";
+  const deviceA = env.unauthenticatedContext().firestore();
+  const deviceB = env.unauthenticatedContext().firestore();
+  await assertSucceeds(setDoc(doc(deviceA, path), { acknowledgedAt: serverTimestamp() }));
+  assert.equal((await getDoc(doc(deviceB, path))).exists(), true);
+  assert.equal((await getDoc(doc(deviceB, "teams/team-b/updates/answer-cooldowns-2026-11-05"))).exists(), false);
+  await seed(session("team-a"));
+  assert.equal((await getDoc(doc(deviceB, path))).exists(), true);
+  await assertFails(setDoc(doc(deviceA, path), { acknowledgedAt: serverTimestamp() }));
+});
+
+ruleTest("update notice: invalid timestamps, unexpected fields and unknown notices are rejected", async () => {
+  const db = env.unauthenticatedContext().firestore();
+  const ref = doc(db, "teams/team-a/updates/answer-cooldowns-2026-11-05");
+  await assertFails(setDoc(ref, { acknowledgedAt: Timestamp.fromMillis(1) }));
+  await assertFails(setDoc(ref, { acknowledgedAt: serverTimestamp(), extra: true }));
+  await assertFails(setDoc(doc(db, "teams/team-a/updates/unknown"), { acknowledgedAt: serverTimestamp() }));
+});
+
+ruleTest("update notice: simultaneous dismissals safely record a single acknowledgement", async () => {
+  const dismiss = () => {
+    const db = env.unauthenticatedContext().firestore();
+    const ref = doc(db, "teams/team-a/updates/answer-cooldowns-2026-11-05");
+    return runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists()) transaction.set(ref, { acknowledgedAt: serverTimestamp() });
+    });
+  };
+  const results = await Promise.allSettled([dismiss(), dismiss()]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 2);
+});

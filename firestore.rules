@@ -298,6 +298,14 @@ service cloud.firestore {
         allow delete: if true;
       }
 
+      match /updates/{updateId} {
+        allow read: if true;
+        allow create: if updateId == 'answer-cooldowns-2026-11-05'
+          && request.resource.data.keys().hasOnly(['acknowledgedAt'])
+          && request.resource.data.acknowledgedAt == request.time;
+        allow update, delete: if false;
+      }
+
       match /teammates/{teammateId} {
         allow read: if true;
         allow create, update: if request.resource.data.keys().hasOnly([

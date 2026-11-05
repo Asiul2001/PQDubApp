@@ -19,6 +19,7 @@ import {
   updateDoc,
   where,
 } from "firebase/firestore";
+import TeamUpdateNotice from "./TeamUpdateNotice";
 import { checkAnswer } from "./answerChecker";
 import {
   assertAnswerCanBeChecked,
@@ -6557,6 +6558,14 @@ function App() {
   );
   const allTeamsFinishedFinalRound = tiebreakerState.allRelevantTeamsFinishedFinalRound;
   const allTeamsReadyForRanking = allTeamsFinishedFinalRound;
+  const teamUpdateNotice = !isAdmin && !sessionData.managerOnly && sessionId ? (
+    <TeamUpdateNotice
+      key={sessionData.teamId || sessionData.teamNameNormalized || sessionId}
+      teamId={sessionData.teamId || sessionData.teamNameNormalized || sessionId}
+      sessionCreatedAt={getTimestampMs(sessionData.createdAt)}
+    />
+  ) : null;
+
   const issuedTeamPasswordModal = issuedTeamPassword ? (
     <TeamPasswordModal
       isLegacy={issuedTeamPassword.isLegacy}
@@ -6587,6 +6596,7 @@ function App() {
           sessionId={sessionId}
           teamProfiles={teamProfiles}
         />
+        {teamUpdateNotice}
         {issuedTeamPasswordModal}
       </>
     );
@@ -6613,6 +6623,7 @@ function App() {
           onSaveHistoricalEventRanking={saveHistoricalEventRanking}
           onUpdateVoucherStatus={updateVoucherStatus}
         />
+        {teamUpdateNotice}
         {issuedTeamPasswordModal}
       </>
     );
@@ -6631,6 +6642,7 @@ function App() {
           onSubmitFeedback={submitFeedback}
           sessionData={sessionData}
         />
+        {teamUpdateNotice}
         {issuedTeamPasswordModal}
       </>
     );
@@ -6693,6 +6705,7 @@ function App() {
           teamProfiles={teamProfiles}
           onUpdateVoucherStatus={updateVoucherStatus}
         />
+        {teamUpdateNotice}
         {issuedTeamPasswordModal}
       </>
     );
@@ -6717,6 +6730,7 @@ function App() {
           selectedRound={activeRound}
           sessionData={sessionData}
         />
+        {teamUpdateNotice}
         {issuedTeamPasswordModal}
       </>
     );
@@ -6758,7 +6772,8 @@ function App() {
         tiebreakerEligible={tiebreakerState.tiedTeamIds.includes(sessionId)}
         tiebreakerFinalRoundFinished={currentTeamFinishedFinalRound}
       />
-      {issuedTeamPasswordModal}
+      {teamUpdateNotice}
+        {issuedTeamPasswordModal}
     </>
   );
 }
