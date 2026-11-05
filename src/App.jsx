@@ -20,6 +20,13 @@ import {
   where,
 } from "firebase/firestore";
 import { checkAnswer } from "./answerChecker";
+import {
+  assertAnswerCanBeChecked,
+  formatCooldownCountdown,
+  getAnswerCooldownEndMs,
+  getAnswerCooldownRemainingSeconds,
+  getAnswerCooldownSeconds,
+} from "./answerCooldown";
 import { jsPDF } from "jspdf";
 import QRCode from "qrcode";
 import {
@@ -4370,92 +4377,86 @@ function App() {
 
     try {
       const sessionRef = getTeamSessionRef(sessionData.lobbyCode, sessionId);
-      const alreadyLocked = sessionData?.answers?.[question.id]?.locked;
-      const alreadyAwarded =
-        sessionData?.answers?.[question.id]?.pointsAwarded || 0;
-      let nextPointToast = null;
-      const nextAnswers = {
-        ...(sessionData?.answers || {}),
-        [question.id]: {
-          ...(sessionData?.answers?.[question.id] || {}),
-          text: answer,
-        },
-      };
-      const allQuestionIds = quizRounds.flatMap((round) => round.questionIds);
-      const quizComplete =
-        allQuestionIds.length > 0 &&
-        allQuestionIds.every((questionId) => {
-          const savedAnswer = nextAnswers[questionId]?.text;
-
-          return typeof savedAnswer === "string" && savedAnswer.trim().length > 0;
-        });
-
-      const updatePayload = {
-        [`answers.${question.id}.text`]: answer,
-        [`answers.${question.id}.result`]: result.result,
-        [`answers.${question.id}.matchedSegments`]: result.matchedSegments,
-        [`answers.${question.id}.updatedAt`]: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      if (result.result === "correct") {
-        updatePayload[`answers.${question.id}.locked`] = true;
-
-        if (!alreadyLocked && alreadyAwarded === 0) {
-          const nextTotalPoints =
-            (sessionData?.totalPoints || 0) + result.pointsAwarded;
-
-          updatePayload[`answers.${question.id}.pointsAwarded`] =
-            result.pointsAwarded;
-          updatePayload.totalPoints = nextTotalPoints;
-          nextPointToast = {
-            id: `${question.id}-${nextTotalPoints}-${Date.now()}`,
-            message:
-              pointMessages[(nextTotalPoints - 1) % pointMessages.length],
-          };
+      const nextPointToast = await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(sessionRef);
+        if (!snapshot.exists()) throw new Error("Team-Session nicht gefunden.");
+        const currentSession = snapshot.data();
+        const roundIndex = quizRounds.findIndex((round) => round.questionIds.includes(question.id));
+        const cooldownSeconds = getAnswerCooldownSeconds(roundIndex);
+        const round = quizRounds[roundIndex];
+        const checkedNow = Date.now();
+        if (isAnswerWindowClosed(lobbyData, checkedNow) || !isRoundUnlocked(lobbyData, round.id)) {
+          throw new Error("Die Antwortzeit fuer diese Runde ist geschlossen.");
         }
-      } else {
-        updatePayload[`answers.${question.id}.pointsAwarded`] = 0;
-      }
-
-      if (quizComplete && !sessionData?.completedAt) {
-        updatePayload.completedAt = serverTimestamp();
-      }
-
-      setSessionData((currentSession) => ({
-        ...(currentSession || {}),
-        answers: {
+        const roundStart = getEffectiveRoundStartMs(currentSession, lobbyData, round.id, checkedNow, quizRounds);
+        if (roundStart !== null && checkedNow >= roundStart + getRoundDurationMs(round, lobbyData)) {
+          throw new Error("Die Antwortzeit fuer diese Runde ist abgelaufen.");
+        }
+        assertAnswerCanBeChecked(currentSession.answers?.[question.id], checkedNow);
+        const alreadyLocked = currentSession?.answers?.[question.id]?.locked;
+        const alreadyAwarded =
+          currentSession?.answers?.[question.id]?.pointsAwarded || 0;
+        let nextPointToast = null;
+        const nextAnswers = {
           ...(currentSession?.answers || {}),
           [question.id]: {
             ...(currentSession?.answers?.[question.id] || {}),
-            matchedSegments: result.matchedSegments,
-            pointsAwarded:
-              result.result === "correct"
-                ? currentSession?.answers?.[question.id]?.pointsAwarded ||
-                  result.pointsAwarded
-                : 0,
-            result: result.result,
             text: answer,
-            updatedAt: new Date(),
-            ...(result.result === "correct" ? { locked: true } : {}),
           },
-        },
-        ...(nextPointToast
-          ? { totalPoints: updatePayload.totalPoints ?? currentSession?.totalPoints ?? 0 }
-          : {}),
-        ...(quizComplete && !currentSession?.completedAt
-          ? { completedAt: new Date() }
-          : {}),
-        updatedAt: new Date(),
-      }));
+        };
+        const allQuestionIds = quizRounds.flatMap((round) => round.questionIds);
+        const quizComplete =
+          allQuestionIds.length > 0 &&
+          allQuestionIds.every((questionId) => {
+            const savedAnswer = nextAnswers[questionId]?.text;
 
-      await updateDoc(sessionRef, updatePayload);
+            return typeof savedAnswer === "string" && savedAnswer.trim().length > 0;
+          });
+
+        const updatePayload = {
+          [`answers.${question.id}.text`]: answer,
+          [`answers.${question.id}.result`]: result.result,
+          [`answers.${question.id}.matchedSegments`]: result.matchedSegments,
+          [`answers.${question.id}.updatedAt`]: serverTimestamp(),
+          [`answers.${question.id}.checkedAt`]: serverTimestamp(),
+          [`answers.${question.id}.cooldownSeconds`]: result.result === "correct" ? 0 : cooldownSeconds,
+          updatedAt: serverTimestamp(),
+        };
+
+        if (result.result === "correct") {
+          updatePayload[`answers.${question.id}.locked`] = true;
+
+          if (!alreadyLocked && alreadyAwarded === 0) {
+            const nextTotalPoints =
+              (currentSession?.totalPoints || 0) + result.pointsAwarded;
+
+            updatePayload[`answers.${question.id}.pointsAwarded`] =
+              result.pointsAwarded;
+            updatePayload.totalPoints = nextTotalPoints;
+            nextPointToast = {
+              id: `${question.id}-${nextTotalPoints}-${Date.now()}`,
+              message:
+                pointMessages[(nextTotalPoints - 1) % pointMessages.length],
+            };
+          }
+        } else {
+          updatePayload[`answers.${question.id}.pointsAwarded`] = 0;
+        }
+
+        if (quizComplete && !currentSession?.completedAt) {
+          updatePayload.completedAt = serverTimestamp();
+        }
+
+        transaction.update(sessionRef, updatePayload);
+        return nextPointToast;
+      });
 
       if (nextPointToast) {
         setPointToast(nextPointToast);
       }
     } catch (error) {
       console.error("CHECK ERROR:", error);
+      setMessage(`Antwort konnte nicht geprueft werden: ${error.message}`);
     }
   }
 
@@ -14485,6 +14486,7 @@ function QuizScreen({
         {roundUnlocked &&
           activeQuestions.map((question, index) => (
             <QuestionCard
+              now={now}
               answer={answerDrafts[question.id] ?? ""}
               disabled={!roundUnlocked || roundExpired || answerWindowClosed}
               hintBudget={hintBudget}
@@ -14736,6 +14738,7 @@ function HintConfirmModal({
 function QuestionCard({
   answer,
   disabled,
+  now,
   hintBudget,
   hintRevealed,
   isSixthQuestion,
@@ -14752,6 +14755,19 @@ function QuestionCard({
   const canRevealHint =
     hintAllowed && !hintRevealed && remainingHints > 0 && !disabled;
   const result = savedQuestion?.result;
+  const cooldownRemaining = getAnswerCooldownRemainingSeconds(savedQuestion, now);
+  const cooldownEndMs = getAnswerCooldownEndMs(savedQuestion);
+  const answerDisabled = disabled || Boolean(savedQuestion?.locked) || cooldownRemaining > 0;
+  const [checking, setChecking] = useState(false);
+  async function checkAnswerOnce() {
+    if (checking || answerDisabled) return;
+    setChecking(true);
+    try {
+      await onCheckAnswer();
+    } finally {
+      setChecking(false);
+    }
+  }
   const [wrongFlash, setWrongFlash] = useState(false);
   const questionText = question.prompt || question.title;
   const questionLabel = question.prompt ? question.title : roundTitle;
@@ -14843,16 +14859,24 @@ function QuestionCard({
         value={answer}
         onChange={(e) => onAnswerChange(e.target.value)}
         placeholder="Antwort eingeben..."
-        disabled={disabled || savedQuestion?.locked}
+        disabled={answerDisabled || checking}
+        aria-describedby={cooldownRemaining > 0 ? `cooldown-${question.id}` : undefined}
         style={{
           ...inputStyle,
           borderColor: wrongFlash ? "#f87171" : "#cbd5e1",
           background: "#f8fafc",
           color: "#0f172a",
-          opacity: disabled || savedQuestion?.locked ? 0.7 : 1,
+          opacity: answerDisabled || checking ? 0.7 : 1,
           boxShadow: wrongFlash ? "0 0 0 3px rgba(248, 113, 113, 0.35)" : "none",
         }}
       />
+
+      {cooldownRemaining > 0 && (
+        <p id={`cooldown-${question.id}`} style={{ color: "#fbbf24", fontWeight: 700 }}>
+          <span aria-hidden="true">🚩 </span>Cooldown fuer euer Team: {formatCooldownCountdown(cooldownRemaining)} verbleibend.
+          {" "}Wieder verfuegbar um {new Date(cooldownEndMs).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}.
+        </p>
+      )}
 
       <div
         style={{
@@ -14863,21 +14887,21 @@ function QuestionCard({
         }}
       >
         <button
-          disabled={disabled}
-          onClick={onCheckAnswer}
+          disabled={answerDisabled || checking}
+          onClick={checkAnswerOnce}
           style={{
             minHeight: 44,
             padding: "10px 16px",
             borderRadius: 12,
             border: "1px solid #22c55e",
-            background: disabled ? "#334155" : "#22c55e",
-            color: disabled ? "#94a3b8" : "#052e16",
+            background: answerDisabled || checking ? "#334155" : "#22c55e",
+            color: answerDisabled || checking ? "#94a3b8" : "#052e16",
             fontSize: 17,
             fontWeight: 800,
-            cursor: disabled ? "not-allowed" : "pointer",
+            cursor: answerDisabled || checking ? "not-allowed" : "pointer",
           }}
         >
-          Prüfen
+          {checking ? "Wird geprueft..." : "Prüfen"}
         </button>
       </div>
 

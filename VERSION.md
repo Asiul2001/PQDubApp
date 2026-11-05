@@ -1,5 +1,12 @@
 # Project Versions
 
+## Unreleased - 1.9.0
+
+- Add per-team, per-question answer cooldowns: 2, 4 and 6 minutes in rounds 1, 2 and 3.
+- Show a flag, countdown and unlock time; disable the affected answer controls.
+- Use transactional player submissions and server-timestamped cooldown records.
+- Add Firestore cooldown protection and automated unit/emulator coverage.
+
 ## 1.8.1 - 2026-09-24
 
 - Added the detailed product, technical, security, and delivery baseline in `PROJECT_STATUS.md`.

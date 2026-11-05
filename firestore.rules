@@ -106,6 +106,67 @@ service cloud.firestore {
       && request.resource.data.totalPoints is number;
     }
 
+    // The editor supports three rounds of six questions. Resolve IDs from the
+    // saved template, including imported IDs; legacy quizzes use q1 ... q18.
+    function preservesQuestionCooldown(questionId, seconds, oldAnswers, nextAnswers) {
+      let before = oldAnswers.get(questionId, {});
+      let after = nextAnswers.get(questionId, {});
+      return before == after
+        || after.diff(before).affectedKeys().hasOnly(['pointsAwarded', 'updatedAt', 'manualOverride', 'managerOverride'])
+        || validatesCooldownTiming(before, after, seconds);
+    }
+
+    function validatesCooldownTiming(before, after, seconds) {
+      let changes = after.diff(before).affectedKeys();
+      let checkedAt = before.get('checkedAt', null);
+      let cooling = checkedAt is timestamp
+        && before.get('cooldownSeconds', 0) > 0
+        && request.time < checkedAt + duration.value(before.cooldownSeconds, 's');
+      return (!cooling || !changes.hasAny([
+          'text', 'result', 'matchedSegments', 'locked', 'checkedAt', 'cooldownSeconds'
+        ]))
+        && (!changes.hasAny(['checkedAt', 'cooldownSeconds'])
+          || (after.get('checkedAt', null) == request.time
+            && after.get('cooldownSeconds', -1) ==
+              (after.get('result', '') == 'correct' ? 0 : seconds)));
+    }
+
+    function preservesAnswerCooldowns() {
+      let before = resource.data.get('answers', {});
+      let after = request.resource.data.get('answers', {});
+      let templatePath = /databases/$(database)/documents/pubQuizzes/$(resource.data.quizId);
+      let rounds = exists(templatePath) ? get(templatePath).data.get('rounds', []) : [];
+      // Pad short templates so old events and the legacy built-in quiz remain
+      // readable/writable. Resolve each round once to stay within rule limits.
+      let r1 = (rounds.size() > 0 ? rounds[0].get('questions', []) : [])
+        .concat([{'id':'q1'}, {'id':'q2'}, {'id':'q3'}, {'id':'q4'}, {'id':'q5'}, {'id':'q6'}]);
+      let r2 = (rounds.size() > 1 ? rounds[1].get('questions', []) : [])
+        .concat([{'id':'q7'}, {'id':'q8'}, {'id':'q9'}, {'id':'q10'}, {'id':'q11'}, {'id':'q12'}]);
+      let r3 = (rounds.size() > 2 ? rounds[2].get('questions', []) : [])
+        .concat([{'id':'q13'}, {'id':'q14'}, {'id':'q15'}, {'id':'q16'}, {'id':'q17'}, {'id':'q18'}]);
+      return request.resource.data.quizId == resource.data.quizId
+        && (before == after || (
+          preservesQuestionCooldown(r1[0].get('id', 'round1q1'), 120, before, after)
+          && preservesQuestionCooldown(r1[1].get('id', 'round1q2'), 120, before, after)
+          && preservesQuestionCooldown(r1[2].get('id', 'round1q3'), 120, before, after)
+          && preservesQuestionCooldown(r1[3].get('id', 'round1q4'), 120, before, after)
+          && preservesQuestionCooldown(r1[4].get('id', 'round1q5'), 120, before, after)
+          && preservesQuestionCooldown(r1[5].get('id', 'round1q6'), 120, before, after)
+          && preservesQuestionCooldown(r2[0].get('id', 'round2q1'), 240, before, after)
+          && preservesQuestionCooldown(r2[1].get('id', 'round2q2'), 240, before, after)
+          && preservesQuestionCooldown(r2[2].get('id', 'round2q3'), 240, before, after)
+          && preservesQuestionCooldown(r2[3].get('id', 'round2q4'), 240, before, after)
+          && preservesQuestionCooldown(r2[4].get('id', 'round2q5'), 240, before, after)
+          && preservesQuestionCooldown(r2[5].get('id', 'round2q6'), 240, before, after)
+          && preservesQuestionCooldown(r3[0].get('id', 'round3q1'), 360, before, after)
+          && preservesQuestionCooldown(r3[1].get('id', 'round3q2'), 360, before, after)
+          && preservesQuestionCooldown(r3[2].get('id', 'round3q3'), 360, before, after)
+          && preservesQuestionCooldown(r3[3].get('id', 'round3q4'), 360, before, after)
+          && preservesQuestionCooldown(r3[4].get('id', 'round3q5'), 360, before, after)
+          && preservesQuestionCooldown(r3[5].get('id', 'round3q6'), 360, before, after)
+        ));
+    }
+
     function hasValidTeamShape() {
       return request.resource.data.keys().hasOnly([
         "id",
@@ -208,7 +269,8 @@ service cloud.firestore {
 
       match /teamSessions/{teamId} {
         allow read: if true;
-        allow create, update: if hasValidTeamSessionShape();
+        allow create: if hasValidTeamSessionShape();
+        allow update: if hasValidTeamSessionShape() && preservesAnswerCooldowns();
         allow delete: if false;
       }
 
