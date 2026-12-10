@@ -3141,6 +3141,28 @@ function App() {
     return { ok: true, rows: normalizedRows, globalRows };
   }
 
+  const finalRound = getLastQuizRound(quizRounds);
+  const questionPointsById = Object.fromEntries(
+    Object.entries(questions).map(([questionId, question]) => [
+      questionId,
+      Number(question?.points) || 0,
+    ]),
+  );
+  const tiebreakerState = getTiebreakerState({
+    teams: registeredTeams,
+    lobbyData,
+    finalRound,
+    now,
+    isRoundFinished,
+    quizRounds,
+    questionPointsById,
+  });
+  const allTeamsFinishedFinalRound = tiebreakerState.allRelevantTeamsFinishedFinalRound;
+  const tiebreakerRankingPending =
+    tiebreakerState.hasPodiumTie &&
+    allTeamsFinishedFinalRound &&
+    tiebreakerState.status !== "completed";
+
   useEffect(() => {
     if (!activeManager || !sessionData?.lobbyCode) return;
 
@@ -6641,22 +6663,6 @@ function App() {
   const anyRoundUnlocked = quizRounds.some((round) =>
     isRoundUnlocked(lobbyData, round.id),
   );
-  const finalRound = getLastQuizRound(quizRounds);
-  const questionPointsById = Object.fromEntries(
-    Object.entries(questions).map(([questionId, question]) => [
-      questionId,
-      Number(question?.points) || 0,
-    ]),
-  );
-  const tiebreakerState = getTiebreakerState({
-    teams: registeredTeams,
-    lobbyData,
-    finalRound,
-    now,
-    isRoundFinished,
-    quizRounds,
-    questionPointsById,
-  });
   const currentTeamFinishedFinalRound = isRoundFinished(
     sessionData,
     finalRound,
@@ -6664,11 +6670,6 @@ function App() {
     lobbyData,
     quizRounds,
   );
-  const allTeamsFinishedFinalRound = tiebreakerState.allRelevantTeamsFinishedFinalRound;
-  const tiebreakerRankingPending =
-    tiebreakerState.hasPodiumTie &&
-    allTeamsFinishedFinalRound &&
-    tiebreakerState.status !== "completed";
   const allTeamsReadyForRanking =
     allTeamsFinishedFinalRound && !tiebreakerRankingPending;
   const canOpenRanking = isAdmin || !tiebreakerRankingPending;
