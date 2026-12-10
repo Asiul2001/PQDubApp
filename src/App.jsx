@@ -1037,6 +1037,14 @@ function buildDailyRankingRows(registeredTeams = [], lobbyData = null) {
       totalPoints: team.totalPoints || 0,
       tiebreakerEstimate: getEstimateValue(lobbyData, team.id),
       tiebreakerDistance: getTiebreakerDistance(lobbyData, team.id),
+      tiebreakerElapsedMs:
+        getEstimateValue(lobbyData, team.id) === null
+          ? null
+          : getTiebreakerElapsedMs(
+              lobbyData,
+              team.id,
+              getTiebreakerDecisionMs(lobbyData, team.id) || Date.now(),
+            ),
       podiumBonusPoints: getPodiumBonusForRank(index),
     }),
   );
@@ -2250,6 +2258,8 @@ function App() {
   const [allVoucherDocs, setAllVoucherDocs] = useState([]);
   const [dailyRankingRows, setDailyRankingRows] = useState([]);
   const [dailyRankingManualOrder, setDailyRankingManualOrder] = useState([]);
+  const [dailyRankingManualOrderUpdatedAt, setDailyRankingManualOrderUpdatedAt] =
+    useState(null);
   const [eventRecords, setEventRecords] = useState([]);
   const [historicalDailyRankingDocs, setHistoricalDailyRankingDocs] = useState([]);
   const [globalRankingRows, setGlobalRankingRows] = useState([]);
@@ -2765,6 +2775,7 @@ function App() {
 
       setDailyRankingRows(rows);
       setDailyRankingManualOrder(manualOrder);
+      setDailyRankingManualOrderUpdatedAt(data?.manualOrderUpdatedAt || null);
     });
   }, [activeManager, appView, sessionData]);
 
@@ -2928,8 +2939,8 @@ function App() {
         ? allTeamSessions
         : allTeams.length > 0
           ? allTeams
-          : registeredTeams;
-    const nextAllTeams = teamsForGlobalRanking.map((team) => {
+          : null;
+    const nextAllTeams = (teamsForGlobalRanking || []).map((team) => {
       if (team.lobbyCode !== sessionData.lobbyCode) {
         return team;
       }
@@ -2995,20 +3006,27 @@ function App() {
       );
     });
 
-    batch.set(
-      doc(db, "rankings", "globalCurrent"),
-      {
-        rows: globalRows,
-        seasonId: "2026",
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
+    if (teamsForGlobalRanking) {
+      batch.set(
+        doc(db, "rankings", "globalCurrent"),
+        {
+          rows: globalRows,
+          seasonId: "2026",
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
 
     await batch.commit();
     setDailyRankingRows(normalizedRows);
     setDailyRankingManualOrder(manualOrderTeamIds);
-    setGlobalRankingRows(globalRows);
+    if (options.trackManualChange) {
+      setDailyRankingManualOrderUpdatedAt(new Date());
+    }
+    if (teamsForGlobalRanking) {
+      setGlobalRankingRows(globalRows);
+    }
 
     return { ok: true, rows: normalizedRows, globalRows };
   }
@@ -3127,20 +3145,44 @@ function App() {
     if (!activeManager || !sessionData?.lobbyCode) return;
 
     const computedDailyRows = buildDailyRankingRows(registeredTeams, lobbyData);
-    const nextManualOrderTeamIds = normalizeManualRankingOrder(
-      dailyRankingManualOrder,
-      computedDailyRows,
-    );
-    const dailyRows = applyManualRankingOrder(
-      computedDailyRows,
-      nextManualOrderTeamIds,
-    );
     const finalRound = getLastQuizRound(quizRounds);
-    const eventFinished =
+    const finalRoundFinished =
       Boolean(finalRound) &&
       registeredTeams.length > 0 &&
       registeredTeams.every((team) => isRoundFinished(team, finalRound, now, lobbyData, quizRounds));
-    const nextAllTeams = allTeams.map((team) => {
+
+    const tiebreakerResolvedAtMs =
+      tiebreakerState.status === "completed"
+        ? Math.max(
+            0,
+            ...tiebreakerState.tiedTeamIds.map((teamId) =>
+              getTimestampMs(getTiebreakerSubmission(lobbyData, teamId)?.submittedAt),
+            ),
+          )
+        : 0;
+    const manualOrderUpdatedAtMs = getTimestampMs(dailyRankingManualOrderUpdatedAt);
+    const hasManagerManualOrder =
+      manualOrderUpdatedAtMs > 0 && dailyRankingManualOrder.length > 0;
+    const manualOrderPredatesTiebreaker =
+      hasManagerManualOrder &&
+      tiebreakerResolvedAtMs > 0 &&
+      manualOrderUpdatedAtMs < tiebreakerResolvedAtMs;
+    const useManagerManualOrder =
+      hasManagerManualOrder && !manualOrderPredatesTiebreaker;
+    const nextManualOrderTeamIds = useManagerManualOrder
+      ? normalizeManualRankingOrder(dailyRankingManualOrder, computedDailyRows)
+      : computedDailyRows.map((row) => row.teamId);
+    const dailyRows = useManagerManualOrder
+      ? applyManualRankingOrder(computedDailyRows, nextManualOrderTeamIds)
+      : computedDailyRows;
+    const eventFinished = finalRoundFinished && !tiebreakerRankingPending;
+    const teamsForGlobalRanking =
+      allTeamSessions.length > 0
+        ? allTeamSessions
+        : allTeams.length > 0
+          ? allTeams
+          : null;
+    const nextAllTeams = (teamsForGlobalRanking || []).map((team) => {
       if (!eventFinished || team.lobbyCode !== sessionData.lobbyCode) {
         return team;
       }
@@ -3178,15 +3220,17 @@ function App() {
       { merge: true },
     ).catch((error) => console.error("DAILY RANKING SNAPSHOT ERROR:", error));
 
-    setDoc(
-      doc(db, "rankings", "globalCurrent"),
-      {
-        rows: globalRows,
-        seasonId: "2026",
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    ).catch((error) => console.error("GLOBAL RANKING SNAPSHOT ERROR:", error));
+    if (teamsForGlobalRanking) {
+      setDoc(
+        doc(db, "rankings", "globalCurrent"),
+        {
+          rows: globalRows,
+          seasonId: "2026",
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      ).catch((error) => console.error("GLOBAL RANKING SNAPSHOT ERROR:", error));
+    }
 
     if (!eventFinished) return;
 
@@ -3233,12 +3277,17 @@ function App() {
   }, [
     activeManager,
     allTeams,
+    allTeamSessions,
     dailyRankingManualOrder,
+    dailyRankingManualOrderUpdatedAt,
     lobbyData,
     now,
     quizRounds,
     registeredTeams,
     sessionData?.lobbyCode,
+    tiebreakerRankingPending,
+    tiebreakerState.status,
+    tiebreakerState.tiedTeamIds.join("|"),
   ]);
 
   useEffect(() => {
@@ -6225,6 +6274,12 @@ function App() {
     if (!isAdmin || !activeManager) {
       return { ok: false, message: "Nur Manager koennen das Ranking speichern." };
     }
+    if (tiebreakerRankingPending) {
+      return {
+        ok: false,
+        message: "Bitte zuerst die Schätzfrage abschließen, bevor das Podium gespeichert wird.",
+      };
+    }
 
     const computedRows = buildDailyRankingRows(registeredTeams, lobbyData);
     const orderedRows = applyManualRankingOrder(computedRows, teamIds);
@@ -6295,12 +6350,17 @@ function App() {
       return { ok: false, message: "Nur Manager koennen Gutscheine erstellen." };
     }
 
-    const saveResult = await saveDailyRankingOrder(teamIds);
+    const liveRankingRows = buildDailyRankingRows(registeredTeams, lobbyData);
+    const tiebreakerResolved = tiebreakerState.status === "completed";
+    const rankingOrder = tiebreakerResolved
+      ? liveRankingRows.map((row) => row.teamId)
+      : teamIds;
+    const saveResult = await saveDailyRankingOrder(rankingOrder);
     if (!saveResult.ok) return saveResult;
 
     const orderedRows = saveResult.rows || applyManualRankingOrder(
-      buildDailyRankingRows(registeredTeams, lobbyData),
-      teamIds,
+      liveRankingRows,
+      rankingOrder,
     );
     const topRows = orderedRows
       .filter((row) => row?.teamId && [1, 2, 3].includes(Number(row.rank)))
@@ -6311,10 +6371,27 @@ function App() {
     }
 
     const eventId = getEventId(sessionData?.lobbyCode || "");
+    let currentEventVouchers = [];
+    try {
+      currentEventVouchers = await loadVoucherDocsForEvent({
+        eventId,
+        teamIds: topRows.map((row) => row.teamId),
+      });
+    } catch (error) {
+      console.warn("RANKING VOUCHERS LOAD ERROR:", error);
+    }
+    const scopedVoucherDocs = mergeVoucherDocs(
+      currentEventVouchers,
+      allVoucherDocs.filter(
+        (voucher) =>
+          (voucher.eventId || getEventId(voucher.quizCode || "")) === eventId,
+      ),
+    );
     const conflictingRanks = [];
     const existingByRank = new Map();
+    const displacedAutoVouchers = [];
 
-    allVoucherDocs.forEach((voucher) => {
+    scopedVoucherDocs.forEach((voucher) => {
       if (
         voucher.deleted ||
         (voucher.eventId || getEventId(voucher.quizCode || "")) !== eventId
@@ -6331,7 +6408,11 @@ function App() {
       const existingVoucher = existingByRank.get(Number(row.rank));
 
       if (existingVoucher && existingVoucher.teamId !== row.teamId) {
-        conflictingRanks.push(Number(row.rank));
+        if (tiebreakerResolved && existingVoucher.autoCreatedFromRanking) {
+          displacedAutoVouchers.push(existingVoucher);
+        } else {
+          conflictingRanks.push(Number(row.rank));
+        }
       }
     });
 
@@ -6347,6 +6428,7 @@ function App() {
     const voucherBatch = writeBatch(db);
     let createdCount = 0;
     const createdVoucherDocs = [];
+    const updatedVoucherDocs = [];
     const quizLabel = getQuizLabelForSession(
       {
         eventId,
@@ -6408,6 +6490,32 @@ function App() {
       createdCount += 1;
     });
 
+    displacedAutoVouchers.forEach((voucher) => {
+      const deletedVoucherData = {
+        ...voucher,
+        status: "deleted",
+        deleted: true,
+        deletedAt: serverTimestamp(),
+        deletedByManagerKey: activeManager.key || "",
+        deletedByManagerName: activeManager.name || activeManager.key || "Manager",
+        updatedAt: serverTimestamp(),
+      };
+
+      voucherBatch.set(
+        getEventVoucherRef(eventId, voucher.id),
+        deletedVoucherData,
+        { merge: true },
+      );
+      if (voucher.teamId) {
+        voucherBatch.set(
+          doc(db, "teams", voucher.teamId, "vouchers", voucher.id),
+          deletedVoucherData,
+          { merge: true },
+        );
+      }
+      updatedVoucherDocs.push({ ...voucher, ...deletedVoucherData });
+    });
+
     if (createdCount === 0) {
       return {
         ok: true,
@@ -6431,7 +6539,7 @@ function App() {
       setAllVoucherDocs((currentDocs) => {
         const mergedDocs = [...currentDocs];
 
-        createdVoucherDocs.forEach((voucherDoc) => {
+        [...updatedVoucherDocs, ...createdVoucherDocs].forEach((voucherDoc) => {
           const existingIndex = mergedDocs.findIndex((currentDoc) => currentDoc.id === voucherDoc.id);
 
           if (existingIndex >= 0) {
@@ -6557,7 +6665,13 @@ function App() {
     quizRounds,
   );
   const allTeamsFinishedFinalRound = tiebreakerState.allRelevantTeamsFinishedFinalRound;
-  const allTeamsReadyForRanking = allTeamsFinishedFinalRound;
+  const tiebreakerRankingPending =
+    tiebreakerState.hasPodiumTie &&
+    allTeamsFinishedFinalRound &&
+    tiebreakerState.status !== "completed";
+  const allTeamsReadyForRanking =
+    allTeamsFinishedFinalRound && !tiebreakerRankingPending;
+  const canOpenRanking = isAdmin || !tiebreakerRankingPending;
   const teamUpdateNotice = !isAdmin && !sessionData.managerOnly && sessionId ? (
     <TeamUpdateNotice
       key={sessionData.teamId || sessionData.teamNameNormalized || sessionId}
@@ -6763,7 +6877,7 @@ function App() {
         questions={questions}
         quizRounds={quizRounds}
         isAdmin={isAdmin}
-        canOpenRanking
+        canOpenRanking={canOpenRanking}
         message={message}
         sessionData={sessionData}
         sessionId={sessionId}
@@ -8269,6 +8383,15 @@ function RankingScreen({
           row.tiebreakerEstimate ?? getEstimateValue(lobbyData, row.teamId),
         tiebreakerDistance:
           row.tiebreakerDistance ?? getTiebreakerDistance(lobbyData, row.teamId),
+        tiebreakerElapsedMs:
+          row.tiebreakerElapsedMs ??
+          (getEstimateValue(lobbyData, row.teamId) === null
+            ? null
+            : getTiebreakerElapsedMs(
+                lobbyData,
+                row.teamId,
+                getTiebreakerDecisionMs(lobbyData, row.teamId) || Date.now(),
+              )),
       })),
     [editableDailyRows, lobbyData],
   );
@@ -8542,7 +8665,11 @@ function RankingScreen({
                   {rankingTab === "daily" &&
                   hasTiebreakerAnswer &&
                   getEstimateValue(lobbyData, team.id) !== null
-                    ? `Schätzung ${getEstimateValue(lobbyData, team.id)}`
+                    ? `Schätzung ${getEstimateValue(lobbyData, team.id)}${
+                        Number.isFinite(team.tiebreakerElapsedMs)
+                          ? ` · Zeit ${formatStopwatch(team.tiebreakerElapsedMs)}`
+                          : ""
+                      }`
                     : ""}
                   </span>
                 </div>

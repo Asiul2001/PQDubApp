@@ -47,12 +47,16 @@ export function getTiebreakerDecisionMs(lobbyData, teamId) {
 
 export function getTiebreakerElapsedMs(lobbyData, teamId, now = Date.now()) {
   const teamState = lobbyData?.tiebreakerTeamStates?.[teamId] || {};
+  const submission = getTiebreakerSubmission(lobbyData, teamId);
   const elapsedBeforePauseMs = Number(teamState.elapsedBeforePauseMs) || 0;
   const openedAtMs = getTimestampMs(teamState.openedAt || lobbyData?.tiebreakerStartedAt);
 
   if (!openedAtMs) return Math.max(0, elapsedBeforePauseMs);
 
-  const endpointMs = getTimestampMs(teamState.stoppedAt) || getTimestampMs(now);
+  const endpointMs =
+    getTimestampMs(teamState.stoppedAt) ||
+    getTimestampMs(submission?.submittedAt) ||
+    getTimestampMs(now);
   return Math.max(0, elapsedBeforePauseMs + endpointMs - openedAtMs);
 }
 
@@ -117,15 +121,29 @@ export function getDailyRankingWithTiebreakers(teams, lobbyData) {
       if (distanceA !== null && distanceB === null) return -1;
       if (distanceA === null && distanceB !== null) return 1;
 
-      const submittedA = getTiebreakerDecisionMs(lobbyData, a.id);
-      const submittedB = getTiebreakerDecisionMs(lobbyData, b.id);
+      const submissionA = getTiebreakerSubmission(lobbyData, a.id);
+      const submissionB = getTiebreakerSubmission(lobbyData, b.id);
+      const elapsedA = submissionA
+        ? getTiebreakerElapsedMs(
+            lobbyData,
+            a.id,
+            getTiebreakerDecisionMs(lobbyData, a.id) || Date.now(),
+          )
+        : null;
+      const elapsedB = submissionB
+        ? getTiebreakerElapsedMs(
+            lobbyData,
+            b.id,
+            getTiebreakerDecisionMs(lobbyData, b.id) || Date.now(),
+          )
+        : null;
 
-      if (submittedA && submittedB && submittedA !== submittedB) {
-        return submittedA - submittedB;
+      if (elapsedA !== null && elapsedB !== null && elapsedA !== elapsedB) {
+        return elapsedA - elapsedB;
       }
 
-      if (submittedA && !submittedB) return -1;
-      if (!submittedA && submittedB) return 1;
+      if (elapsedA !== null && elapsedB === null) return -1;
+      if (elapsedA === null && elapsedB !== null) return 1;
 
       const estimateA = getEstimateValue(lobbyData, a.id);
       const estimateB = getEstimateValue(lobbyData, b.id);

@@ -68,7 +68,11 @@ test("a stopped tiebreaker clock decides equal estimates before final submission
       beta: { estimate: 190, submittedAt: new Date("2026-05-25T20:00:10.000Z") },
     },
     tiebreakerTeamStates: {
-      alpha: { stoppedAt: new Date("2026-05-25T20:00:05.000Z") },
+      alpha: {
+        openedAt: new Date("2026-05-25T20:00:00.000Z"),
+        stoppedAt: new Date("2026-05-25T20:00:05.000Z"),
+      },
+      beta: { openedAt: new Date("2026-05-25T20:00:00.000Z") },
     },
   };
 
@@ -77,22 +81,43 @@ test("a stopped tiebreaker clock decides equal estimates before final submission
   assert.deepEqual(ranking, ["alpha", "beta"]);
 });
 
-test("identical correct estimates are decided by each team's stopped or submitted time", () => {
+test("identical correct estimates are decided by elapsed answer time, not absolute timestamp", () => {
   const teams = [createTeam("alpha", 10), createTeam("beta", 10)];
   const lobbyData = {
     tiebreakerAnswer: 200,
     tiebreakerSubmissions: {
-      alpha: { estimate: 200, submittedAt: new Date("2026-05-25T20:00:20.000Z") },
-      beta: { estimate: 200, submittedAt: new Date("2026-05-25T20:00:10.000Z") },
+      alpha: { estimate: 200, submittedAt: new Date("2026-05-25T20:00:10.000Z") },
+      beta: { estimate: 200, submittedAt: new Date("2026-05-25T20:00:05.000Z") },
     },
     tiebreakerTeamStates: {
-      alpha: { stoppedAt: new Date("2026-05-25T20:00:05.000Z") },
+      alpha: { openedAt: new Date("2026-05-25T20:00:00.000Z") },
+      beta: { openedAt: new Date("2026-05-25T19:59:50.000Z") },
     },
   };
 
   const ranking = getDailyRankingWithTiebreakers(teams, lobbyData).ranking.map((team) => team.id);
 
   assert.deepEqual(ranking, ["alpha", "beta"]);
+});
+
+test("submitted tiebreaker time stays fixed after the estimate is submitted", () => {
+  const lobbyData = {
+    tiebreakerSubmissions: {
+      alpha: { estimate: 200, submittedAt: new Date("2026-05-25T20:00:10.000Z") },
+    },
+    tiebreakerTeamStates: {
+      alpha: { openedAt: new Date("2026-05-25T20:00:00.000Z") },
+    },
+  };
+
+  assert.equal(
+    getTiebreakerElapsedMs(
+      lobbyData,
+      "alpha",
+      new Date("2026-05-25T20:05:00.000Z"),
+    ),
+    10_000,
+  );
 });
 
 test("resuming a paused tiebreaker timer excludes the clarification break", () => {

@@ -73,7 +73,10 @@ This is not suitable as the long-term authorization model for a live product.
 - Teams are ordered by total points descending.
 - A podium tie is resolved by the Schaetzfrage once a valid answer exists:
   exact estimate, then smallest absolute distance from the correct answer,
-  then the saved decision time, then a deterministic fallback.
+  then the measured elapsed answer time (excluding manager pauses), then a
+  deterministic fallback.
+- The podium and its daily-ranking/global-ranking updates remain provisional
+  until every relevant Schaetzfrage submission has been received.
 - Manual ranking order exists as a manager capability and is persisted with the
   ranking state.
 
@@ -135,8 +138,9 @@ daily podium. It is not a general question shown to every team.
 
 1. Exact answer wins over a non-exact answer.
 2. Otherwise, the smaller absolute distance to the correct answer wins.
-3. Equal distance is resolved by the saved stop time, or the submission time
-   when no manual stop time exists. Earlier wins.
+3. Equal distance is resolved by the measured elapsed answer time, using the
+   saved stop time or submission time as the endpoint and excluding manager
+   pauses. The shorter elapsed time wins.
 4. If still tied, numerical estimate and then team name provide deterministic
    display order.
 5. The completed tiebreaker result is visible in manager live control and is
